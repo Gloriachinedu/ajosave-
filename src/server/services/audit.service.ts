@@ -32,9 +32,18 @@ export type AuditAction =
   /** Dispute resolved by an operator */
   | "DISPUTE_RESOLUTION"
   /** Fee or penalty manually waived by operator */
-  | "FEE_WAIVER";
+  | "FEE_WAIVER"
+  /** Feature flag toggled or its rollout targeting changed by an admin */
+  | "FEATURE_FLAG_UPDATE";
 
-export type AuditTargetType = "CIRCLE" | "MEMBER" | "USER" | "PAYOUT" | "MESSAGE" | "OTHER";
+export type AuditTargetType =
+  | "CIRCLE"
+  | "MEMBER"
+  | "USER"
+  | "PAYOUT"
+  | "MESSAGE"
+  | "FEATURE_FLAG"
+  | "OTHER";
 
 /**
  * Privilege level for the action.
@@ -126,6 +135,32 @@ export async function logAuditAction(
   );
 
   return rows[0];
+}
+
+/**
+ * Records a feature flag change (toggle or targeting update) in the audit log.
+ * Captures the actor, the flag key, and the before/after flag state so that
+ * gradual rollouts and A/B tests remain fully traceable.
+ */
+export async function logFeatureFlagChange(
+  actorId: string,
+  flagKey: string,
+  options: {
+    before?: Record<string, any> | null;
+    after?: Record<string, any> | null;
+    ipAddress?: string;
+    userAgent?: string;
+  }
+): Promise<AuditLog> {
+  return logAuditAction(actorId, "FEATURE_FLAG_UPDATE", "FEATURE_FLAG", flagKey, {
+    details: {
+      flagKey,
+      before: options.before ?? null,
+      after: options.after ?? null,
+    },
+    ipAddress: options.ipAddress,
+    userAgent: options.userAgent,
+  });
 }
 
 /**

@@ -3,6 +3,7 @@
 import { useEffect, useState } from "react";
 import { useSession } from "next-auth/react";
 import { DeleteAccountButton } from "@/components/ui/DeleteAccountButton";
+import { Button } from "@/components/ui/Button";
 import { Input } from "@/components/ui/Input";
 import { useToast } from "@/components/ui/Toast";
 import styles from "./page.module.css";
@@ -25,6 +26,52 @@ interface ReminderPreferences {
   channels: string[];
 }
 
+type NotificationCategory =
+  | "contributionReminders"
+  | "payoutAlerts"
+  | "chatMessages"
+  | "systemAnnouncements";
+
+type NotificationChannel = "sms" | "email" | "push";
+
+type NotificationPreferences = Record<NotificationCategory, Record<NotificationChannel, boolean>>;
+
+const NOTIFICATION_CATEGORIES: { key: NotificationCategory; label: string; description: string }[] = [
+  {
+    key: "contributionReminders",
+    label: "Contribution reminders",
+    description: "Reminders before your contribution is due.",
+  },
+  {
+    key: "payoutAlerts",
+    label: "Payout alerts",
+    description: "Notifications when a payout is scheduled or completed.",
+  },
+  {
+    key: "chatMessages",
+    label: "Chat messages",
+    description: "New messages in your circle chats.",
+  },
+  {
+    key: "systemAnnouncements",
+    label: "System announcements",
+    description: "Important service and security announcements.",
+  },
+];
+
+const NOTIFICATION_CHANNELS: { key: NotificationChannel; label: string }[] = [
+  { key: "sms", label: "SMS" },
+  { key: "email", label: "Email" },
+  { key: "push", label: "Push" },
+];
+
+const DEFAULT_NOTIFICATION_PREFERENCES: NotificationPreferences = {
+  contributionReminders: { sms: false, email: true, push: true },
+  payoutAlerts: { sms: false, email: true, push: true },
+  chatMessages: { sms: false, email: false, push: true },
+  systemAnnouncements: { sms: false, email: true, push: true },
+};
+
 export default function SettingsPage() {
   const { data: session } = useSession();
   const { toast } = useToast();
@@ -39,13 +86,85 @@ export default function SettingsPage() {
   const [sessionMessage, setSessionMessage] = useState<{ type: "success" | "error"; text: string } | null>(null);
   const [revokingSession, setRevokingSession] = useState<string | null>(null);
   const [revokingAll, setRevokingAll] = useState(false);
+  const [notificationPreferences, setNotificationPreferences] =
+    useState<NotificationPreferences>(DEFAULT_NOTIFICATION_PREFERENCES);
+  const [notificationPreferencesLoading, setNotificationPreferencesLoading] = useState(true);
+  const [notificationPreferencesError, setNotificationPreferencesError] = useState<string | null>(null);
+  const [savingNotificationKey, setSavingNotificationKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (session) {
       fetchSessions();
       fetchPreferences();
+      fetchNotificationPreferences();
     }
   }, [session]);
+
+  const fetchNotificationPreferences = async () => {
+    setNotificationPreferencesLoading(true);
+    setNotificationPreferencesError(null);
+    try {
+      const res = await fetch("/api/user/notification-preferences");
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error ?? "Failed to load notification preferences");
+      }
+      setNotificationPreferences({
+        ...DEFAULT_NOTIFICATION_PREFERENCES,
+        ...json.data,
+      });
+    } catch (error) {
+      setNotificationPreferencesError(
+        error instanceof Error ? error.message : "Failed to load notification preferences"
+      );
+    } finally {
+      setNotificationPreferencesLoading(false);
+    }
+  };
+
+  const handleToggleNotification = async (
+    category: NotificationCategory,
+    channel: NotificationChannel,
+    enabled: boolean
+  ) => {
+    const previousPreferences = notificationPreferences;
+    const nextPreferences: NotificationPreferences = {
+      ...previousPreferences,
+      [category]: {
+        ...previousPreferences[category],
+        [channel]: enabled,
+      },
+    };
+    const key = `${category}.${channel}`;
+    setNotificationPreferences(nextPreferences);
+    setSavingNotificationKey(key);
+    try {
+      const res = await fetch("/api/user/notification-preferences", {
+        method: "PATCH",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ category, channel, enabled }),
+      });
+      const json = await res.json();
+      if (!res.ok || !json.success) {
+        throw new Error(json.error ?? "Failed to update notification preferences");
+      }
+      if (json.data) {
+        setNotificationPreferences({
+          ...DEFAULT_NOTIFICATION_PREFERENCES,
+          ...json.data,
+        });
+      }
+      toast("Notification preferences updated", "success");
+    } catch (error) {
+      setNotificationPreferences(previousPreferences);
+      toast(
+        error instanceof Error ? error.message : "Failed to update notification preferences",
+        "error"
+      );
+    } finally {
+      setSavingNotificationKey(null);
+    }
+  };
 
   const fetchPreferences = async () => {
     setPreferencesLoading(true);
@@ -101,19 +220,19 @@ export default function SettingsPage() {
         throw new Error(json.error);
       }
       setSessionMessage({ type: "success", text: "Session revoked successfully" });
+      toast("Session revoked successfully", "success");
       await fetchSessions();
     } catch (error) {
-      setSessionMessage({
-        type: "error",
-        text: error instanceof Error ? error.message : "Failed to revoke session",
-      });
+      const message = error instanceof Error ? error.message : "Failed to revoke session";
+      setSessionMessage({ type: "error", text: message });
+      toast(message, "error");
     } finally {
       setRevokingSession(null);
     }
   };
 
   const handleRevokeAllSessions = async () => {
-    if (!confirm("Are you sure you want to sign out all other devices? You will remain signed in on this device.")) {
+    if (!confirm("Are you sure you want to log out all other sessions? You will remain signed in on this device.")) {
       return;
     }
     setRevokingAll(true);
@@ -126,16 +245,17 @@ export default function SettingsPage() {
       if (!json.success) {
         throw new Error(json.error);
       }
+      const revokedCount = json.data?.revokedCount ?? 0;
       setSessionMessage({
         type: "success",
-        text: `Signed out from ${json.data.revokedCount} device(s)`,
+        text: `Logged out of ${revokedCount} other session(s)`,
       });
+      toast(`Logged out of ${revokedCount} other session(s)`, "success");
       await fetchSessions();
     } catch (error) {
-      setSessionMessage({
-        type: "error",
-        text: error instanceof Error ? error.message : "Failed to revoke sessions",
-      });
+      const message = error instanceof Error ? error.message : "Failed to revoke sessions";
+      setSessionMessage({ type: "error", text: message });
+      toast(message, "error");
     } finally {
       setRevokingAll(false);
     }
@@ -235,6 +355,72 @@ export default function SettingsPage() {
     <div className={styles.container}>
       <div className={styles.content}>
         <h1 className={styles.title}>Settings</h1>
+
+        <section className={styles.section}>
+          <h2 className={styles.sectionTitle}>Notifications</h2>
+          <p className={styles.settingDesc}>
+            Choose how you want to be notified for each type of activity. Changes are saved
+            immediately.
+          </p>
+          <p className={styles.settingDesc}>
+            Some notifications are on by default and do not require opt-in: security alerts,
+            account and payout confirmations, and critical system announcements are always
+            delivered by email. Contribution reminders, chat messages, and optional payout alerts
+            only use the channels you enable below.
+          </p>
+
+          {notificationPreferencesLoading ? (
+            <p role="status" aria-live="polite">Loading notification preferences...</p>
+          ) : notificationPreferencesError ? (
+            <div role="alert" className={`${styles.message} ${styles.error}`}>
+              {notificationPreferencesError}
+            </div>
+          ) : (
+            <div className={styles.notificationTypes}>
+              <table>
+                <thead>
+                  <tr>
+                    <th scope="col">Notification</th>
+                    {NOTIFICATION_CHANNELS.map((channel) => (
+                      <th key={channel.key} scope="col">
+                        {channel.label}
+                      </th>
+                    ))}
+                  </tr>
+                </thead>
+                <tbody>
+                  {NOTIFICATION_CATEGORIES.map((category) => (
+                    <tr key={category.key}>
+                      <th scope="row">
+                        {category.label}
+                        <br />
+                        <span className={styles.settingDesc}>{category.description}</span>
+                      </th>
+                      {NOTIFICATION_CHANNELS.map((channel) => {
+                        const key = `${category.key}.${channel.key}`;
+                        const checked = notificationPreferences[category.key][channel.key];
+                        return (
+                          <td key={channel.key}>
+                            <Input
+                              type="checkbox"
+                              label={`${category.label} via ${channel.label}`}
+                              checked={checked}
+                              onChange={(event) =>
+                                handleToggleNotification(category.key, channel.key, event.target.checked)
+                              }
+                              disabled={savingNotificationKey === key}
+                              aria-checked={checked}
+                            />
+                          </td>
+                        );
+                      })}
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </section>
 
         <section className={styles.section}>
           <h2 className={styles.sectionTitle}>Notification Preferences</h2>
@@ -344,7 +530,8 @@ export default function SettingsPage() {
                         )}
                       </h3>
                       <p className={styles.settingDesc}>
-                        IP: {sess.ipAddress} • Last active: {formatDate(sess.lastActiveAt)}
+                        Device: {sess.deviceType} • Location: {sess.ipAddress} • Last active:{" "}
+                        {formatDate(sess.lastActiveAt)}
                         <br />
                         Signed in: {formatDate(sess.createdAt)}
                       </p>
@@ -358,7 +545,7 @@ export default function SettingsPage() {
                           loading={revokingSession === sess.id}
                           disabled={revokingSession !== null}
                         >
-                          Sign Out
+                          Revoke
                         </Button>
                       )}
                     </div>
@@ -374,7 +561,7 @@ export default function SettingsPage() {
                     loading={revokingAll}
                     disabled={revokingAll}
                   >
-                    Sign Out All Other Devices
+                    Log out all other sessions
                   </Button>
                 </div>
               )}

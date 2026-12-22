@@ -2,6 +2,14 @@ import logger from "@/lib/logger";
 import { query, transaction } from "@/lib/db";
 import { decrypt, hmacIndex } from "@/lib/encryption";
 import type { Circle, Member, Payout, ContributionStatus } from "@/types";
+import {
+  listFeatureFlags,
+  getFeatureFlag,
+  setFeatureFlag,
+  type FeatureFlag,
+  type FeatureFlagUpdate,
+} from "@/server/services/feature-flag.service";
+import { logAuditEvent } from "@/server/services/audit.service";
 
 export interface AdminCircleRow extends Circle {
   memberCount: number;
@@ -420,4 +428,140 @@ export async function adminGetPayoutRecipientKey(
     recipientName: row.displayName,
     cycleNumber: row.cycleNumber,
   };
+}
+
+// ─── Feature Flags (issue #590) ───────────────────────────────────────────────
+
+/**
+ * Admin view of a feature flag, including its rollout configuration.
+ */
+export interface AdminFeatureFlagRow extends FeatureFlag {
+  /** Percentage (0-100) of users for whom the flag is enabled. */
+  rolloutPercentage: number;
+  /** Explicit list of user IDs for whom the flag is enabled. */
+  enabledUserIds: string[];
+  /** Whether the flag is enabled for everyone. */
+  enabledGlobally: boolean;
+  updatedAt?: Date | string;
+}
+
+/**
+ * Parameters accepted when an admin updates a feature flag.
+ * Any omitted field is left unchanged.
+ */
+export interface AdminUpdateFeatureFlagParams {
+  /** Global on/off switch. */
+  enabledGlobally?: boolean;
+  /** Percentage (0-100) of users included in the rollout. */
+  rolloutPercentage?: number;
+  /** Explicit user IDs to enable the flag for. */
+  enabledUserIds?: string[];
+}
+
+/**
+ * List all feature flags with their current rollout configuration.
+ * Admin-only.
+ */
+export async function adminListFeatureFlags(): Promise<AdminFeatureFlagRow[]> {
+  const flags = await listFeatureFlags();
+  return flags.map((flag) => ({
+    ...flag,
+    rolloutPercentage: flag.rolloutPercentage ?? 0,
+    enabledUserIds: flag.enabledUserIds ?? [],
+    enabledGlobally: flag.enabledGlobally ?? false,
+  }));
+}
+
+/**
+ * Update a feature flag's rollout configuration (global toggle, rollout
+ * percentage and/or specific user IDs) and record the change in the audit log.
+ *
+ * Changes are persisted through feature-flag.service so they take effect on
+ * the next flag evaluation (well within the 60 s acceptance criterion) without
+ * a deployment.
+ *
+ * Admin-only.
+ */
+export async function adminUpdateFeatureFlag(
+  flagName: string,
+  params: AdminUpdateFeatureFlagParams,
+  actorUserId: string
+): Promise<AdminFeatureFlagRow> {
+  if (!flagName || typeof flagName !== "string") {
+    throw new Error("Flag name is required");
+  }
+
+  const { enabledGlobally, rolloutPercentage, enabledUserIds } = params;
+
+  if (
+    rolloutPercentage !== undefined &&
+    (typeof rolloutPercentage !== "number" ||
+      Number.isNaN(rolloutPercentage) ||
+      rolloutPercentage < 0 ||
+      rolloutPercentage > 100)
+  ) {
+    throw new Error("rolloutPercentage must be a number between 0 and 100");
+  }
+
+  if (
+    enabledUserIds !== undefined &&
+    (!Array.isArray(enabledUserIds) ||
+      enabledUserIds.some((id) => typeof id !== "string" || id.trim() === ""))
+  ) {
+    throw new Error("enabledUserIds must be an array of non-empty user IDs");
+  }
+
+  const existing = await getFeatureFlag(flagName);
+  const previous: AdminFeatureFlagRow | null = existing
+    ? {
+        ...existing,
+        rolloutPercentage: existing.rolloutPercentage ?? 0,
+        enabledUserIds: existing.enabledUserIds ?? [],
+        enabledGlobally: existing.enabledGlobally ?? false,
+      }
+    : null;
+
+  const update: FeatureFlagUpdate = {};
+  if (enabledGlobally !== undefined) update.enabledGlobally = enabledGlobally;
+  if (rolloutPercentage !== undefined) update.rolloutPercentage = rolloutPercentage;
+  if (enabledUserIds !== undefined) update.enabledUserIds = enabledUserIds;
+
+  const updated = await setFeatureFlag(flagName, update);
+
+  const next: AdminFeatureFlagRow = {
+    ...updated,
+    rolloutPercentage: updated.rolloutPercentage ?? 0,
+    enabledUserIds: updated.enabledUserIds ?? [],
+    enabledGlobally: updated.enabledGlobally ?? false,
+  };
+
+  try {
+    await logAuditEvent({
+      actorUserId,
+      action: "feature_flag.updated",
+      entityType: "feature_flag",
+      entityId: flagName,
+      metadata: {
+        flagName,
+        before: previous
+          ? {
+              enabledGlobally: previous.enabledGlobally,
+              rolloutPercentage: previous.rolloutPercentage,
+              enabledUserIds: previous.enabledUserIds,
+            }
+          : null,
+        after: {
+          enabledGlobally: next.enabledGlobally,
+          rolloutPercentage: next.rolloutPercentage,
+          enabledUserIds: next.enabledUserIds,
+        },
+      },
+    });
+  } catch (err) {
+    // The flag change has already been persisted; log the audit failure but
+    // do not fail the admin request.
+    logger.error({ err, flagName, actorUserId }, "Failed to record feature flag audit log");
+  }
+
+  return next;
 }

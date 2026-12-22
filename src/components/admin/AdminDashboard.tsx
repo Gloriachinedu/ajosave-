@@ -12,8 +12,9 @@ import styles from "./admin.module.css";
 const LazyCirclesTable = lazy(() => import("./CirclesTable").then((mod) => ({ default: mod.CirclesTable })));
 const LazyPayoutsTable = lazy(() => import("./PayoutsTable").then((mod) => ({ default: mod.PayoutsTable })));
 const LazyAnalyticsDashboard = lazy(() => import("./AnalyticsDashboard").then((mod) => ({ default: mod.AnalyticsDashboard })));
+const LazyFeatureFlagsPanel = lazy(() => import("./FeatureFlagsPanel").then((mod) => ({ default: mod.FeatureFlagsPanel })));
 
-type Tab = "circles" | "payouts" | "disputes" | "support" | "users" | "analytics";
+type Tab = "circles" | "payouts" | "disputes" | "support" | "users" | "analytics" | "flags";
 
 interface PlatformStats {
   totalCircles: number;
@@ -213,7 +214,7 @@ export function AdminDashboard() {
 
       <div className={styles.topBar}>
         <div className={styles.tabs} role="tablist" aria-label="Admin sections">
-          {(["circles", "payouts", "disputes", "support", "users", "analytics"] as Tab[]).map((t) => (
+          {(["circles", "payouts", "disputes", "support", "users", "analytics", "flags"] as Tab[]).map((t) => (
             <button
               key={t}
               className={styles.tab}
@@ -226,7 +227,8 @@ export function AdminDashboard() {
                t === "disputes" ? `Disputes (${disputes.length})` :
                t === "support" ? `Support (${tickets.filter((x) => x.slaStatus === "breached").length} breached)` :
                t === "users" ? "Users" :
-               "Analytics"}
+               t === "analytics" ? "Analytics" :
+               "Feature Flags"}
             </button>
           ))}
         </div>
@@ -251,6 +253,10 @@ export function AdminDashboard() {
         ) : tab === "analytics" ? (
           <Suspense fallback={<div className={styles.loadingState}><div className="btn-spinner" /><span>Loading analytics...</span></div>}>
             <LazyAnalyticsDashboard />
+          </Suspense>
+        ) : tab === "flags" ? (
+          <Suspense fallback={<div className={styles.loadingState}><div className="btn-spinner" /><span>Loading feature flags...</span></div>}>
+            <LazyFeatureFlagsPanel />
           </Suspense>
         ) : tab === "circles" ? (
           <Suspense fallback={<div className={styles.loadingState}><div className="btn-spinner" /><span>Loading circles...</span></div>}>
